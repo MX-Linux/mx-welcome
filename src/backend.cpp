@@ -164,6 +164,15 @@ void Backend::saveWindowSize(const QSize &size)
     settings.setValue(QStringLiteral("Window/windowHeight"), size.height());
 }
 
+void Backend::consumeFirstLoginMarker()
+{
+    // Only the first-login entry seeded by /etc/skel belongs to this launch.
+    QFile marker(QDir(autostartDirectory()).filePath(QStringLiteral("mx-welcome-once.desktop")));
+    if (marker.exists() && !marker.remove()) {
+        qWarning() << "Could not remove first-login entry" << marker.fileName() << marker.errorString();
+    }
+}
+
 void Backend::setAutoStartup(bool enabled)
 {
     if (m_autoStartup == enabled) {
@@ -292,11 +301,6 @@ void Backend::loadConfiguration(bool testMode)
     QFile::remove(oldConfig);
 
     const QDir autostartDir(autostartDirectory());
-    // /etc/skel seeds this marker so new accounts see the welcome dialog once on
-    // first login; remove it after that single launch without touching the
-    // user's own autostart entry, which may have been enabled independently
-    // (e.g. via the desktop environment's session settings).
-    QFile::remove(autostartDir.filePath(QStringLiteral("mx-welcome-once.desktop")));
     const auto loginEntry = readLoginEntry(autostartDir.filePath(QStringLiteral("mx-welcome.desktop")));
     m_autoStartup = loginEntry && loginEntry->hasLaunchCommand && !loginEntry->disabled;
 

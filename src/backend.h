@@ -48,6 +48,7 @@ public:
     [[nodiscard]] QSize initialWindowSize() const;
     [[nodiscard]] QString version() const;
 
+    void consumeFirstLoginMarker();
     void setAutoStartup(bool enabled);
 
     Q_INVOKABLE void activate(const QString &identifier);

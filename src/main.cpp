@@ -143,5 +143,9 @@ int main(int argc, char *argv[])
     engine.load(QUrl(QStringLiteral("qrc:/MxWelcome/qml/Main.qml")));
 #endif
 
+    const auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    if (window && window->isVisible()) {
+        backend.consumeFirstLoginMarker();
+    }
     return QApplication::exec();
 }
