@@ -57,6 +57,22 @@ QString autostartDirectory()
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/autostart");
 }
 
+QString systemLoginEntry()
+{
+    const auto location = QStandardPaths::GenericConfigLocation;
+    const auto directories = QStandardPaths::standardLocations(location);
+    for (const QString &directory : directories) {
+        if (QDir(directory) == QDir(QStandardPaths::writableLocation(location))) {
+            continue;
+        }
+        const QString path = QDir(directory).filePath(QStringLiteral("autostart/mx-welcome.desktop"));
+        if (QFileInfo::exists(path)) {
+            return path;
+        }
+    }
+    return {};
+}
+
 // Preserve desktop-entry escapes, localized keys and unrelated groups verbatim.
 struct LoginEntry {
     QByteArray contents;
@@ -64,10 +80,10 @@ struct LoginEntry {
     bool hasLaunchCommand = false;
 };
 
-std::optional<LoginEntry> readLoginEntry(const QString &path)
+std::optional<LoginEntry> readLoginEntry(const QString &path, bool mask = false)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) {
         return {};
     }
     LoginEntry entry;
@@ -77,12 +93,22 @@ std::optional<LoginEntry> readLoginEntry(const QString &path)
         const QByteArray trimmed = line.trimmed();
         if (trimmed.startsWith('[')) {
             desktopGroup = trimmed == "[Desktop Entry]";
+            if (desktopGroup && mask) {
+                entry.contents += line;
+                if (!line.endsWith('\n')) {
+                    entry.contents += '\n';
+                }
+                entry.contents += "Hidden=true\n";
+                continue;
+            }
         } else if (desktopGroup) {
             const auto separator = trimmed.indexOf('=');
             const QByteArray key = trimmed.left(separator).trimmed();
             const QByteArray value = trimmed.mid(separator + 1).trimmed();
             if ((key == "Hidden" && value == "true") || (key == "X-GNOME-Autostart-enabled" && value == "false")) {
                 entry.disabled = true;
+            }
+            if (key == "Hidden" || key == "X-GNOME-Autostart-enabled") {
                 continue;
             }
             if ((key == "Exec" && !value.isEmpty()) || (key == "DBusActivatable" && value == "true")) {
@@ -97,27 +123,57 @@ std::optional<LoginEntry> readLoginEntry(const QString &path)
     return entry;
 }
 
-bool enableLoginEntry(const QString &target)
+bool writeLoginEntry(const QString &target, const QByteArray &contents)
 {
-    const QString source = QStringLiteral("/usr/share/mx-welcome/mx-welcome.desktop");
-    if (!QFileInfo::exists(target)) {
-        return QFile::copy(source, target);
-    }
-    auto entry = readLoginEntry(target);
-    if (!entry) {
+    // Do not follow a user symlink back to a shared desktop entry.
+    if (QFileInfo(target).isSymLink()) {
         return false;
     }
-    if (!entry->hasLaunchCommand) {
-        // A desktop session can leave just a Hidden=true mask behind.
-        entry = readLoginEntry(source);
+    QSaveFile file(target);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size() && file.commit();
+}
+
+bool enableLoginEntry(const QString &target, const QString &systemPath)
+{
+    const bool local = QFileInfo::exists(target);
+    auto entry = local ? readLoginEntry(target) : std::optional<LoginEntry> {};
+    if (local && !entry) {
+        return false;
+    }
+    if (!entry || !entry->hasLaunchCommand) {
+        // Removing a local mask restores the administrator's launch command.
+        if (!systemPath.isEmpty()) {
+            entry = readLoginEntry(systemPath);
+            if (entry && entry->hasLaunchCommand && !entry->disabled) {
+                return !local || QFile::remove(target);
+            }
+        }
+        if (!entry || !entry->hasLaunchCommand) {
+            entry = readLoginEntry(QStringLiteral("/usr/share/mx-welcome/mx-welcome.desktop"));
+        }
         if (!entry || !entry->hasLaunchCommand) {
             return false;
         }
     } else if (!entry->disabled) {
         return true;
     }
-    QSaveFile file(target);
-    return file.open(QIODevice::WriteOnly) && file.write(entry->contents) == entry->contents.size() && file.commit();
+    return writeLoginEntry(target, entry->contents);
+}
+
+bool disableLoginEntry(const QString &target, const QString &systemPath)
+{
+    if (systemPath.isEmpty()) {
+        return !QFileInfo::exists(target) || QFile::remove(target);
+    }
+    if (!QDir().mkpath(autostartDirectory())) {
+        return false;
+    }
+    if (!QFileInfo::exists(target)) {
+        return writeLoginEntry(target, "[Desktop Entry]\nHidden=true\n");
+    }
+    // Keep local customizations intact when masking a lower-priority entry.
+    const auto entry = readLoginEntry(target, true);
+    return entry && writeLoginEntry(target, entry->contents);
 }
 
 }
@@ -181,11 +237,12 @@ void Backend::setAutoStartup(bool enabled)
 
     const QString targetDir = autostartDirectory();
     const QString target = targetDir + QStringLiteral("/mx-welcome.desktop");
+    const QString systemPath = systemLoginEntry();
     bool succeeded = true;
     if (enabled) {
-        succeeded = QDir().mkpath(targetDir) && enableLoginEntry(target);
+        succeeded = QDir().mkpath(targetDir) && enableLoginEntry(target, systemPath);
     } else {
-        succeeded = !QFileInfo::exists(target) || QFile::remove(target);
+        succeeded = disableLoginEntry(target, systemPath);
     }
 
     if (!succeeded) {
@@ -301,7 +358,8 @@ void Backend::loadConfiguration(bool testMode)
     QFile::remove(oldConfig);
 
     const QDir autostartDir(autostartDirectory());
-    const auto loginEntry = readLoginEntry(autostartDir.filePath(QStringLiteral("mx-welcome.desktop")));
+    const QString local = autostartDir.filePath(QStringLiteral("mx-welcome.desktop"));
+    const auto loginEntry = readLoginEntry(QFileInfo::exists(local) ? local : systemLoginEntry());
     m_autoStartup = loginEntry && loginEntry->hasLaunchCommand && !loginEntry->disabled;
 
     QSettings defaults(QStringLiteral("/usr/share/mx-welcome/mx-welcome.conf"), QSettings::NativeFormat);
